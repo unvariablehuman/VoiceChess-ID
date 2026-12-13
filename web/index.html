@@ -14,7 +14,7 @@
       document.documentElement.dataset.theme = t;
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261213b">
+  <link rel="stylesheet" href="style.css?v=20261214a">
 </head>
 <body class="landing-open">
   <!-- ==================== LANDING (hilang saat "Mulai Bermain") ==================== -->
@@ -90,6 +90,7 @@
         <form id="typeForm" class="type-row" autocomplete="off">
           <input id="typeInput" maxlength="80" placeholder="atau ketik perintah lalu Enter…">
         </form>
+        <div class="latency" id="latency" title="Sementara: bolak-balik request transkripsi sementara terakhir (Whisper tiny). Final: dari akhir bicara terdeteksi sampai hasil Whisper small diterima." hidden></div>
       </div>
 
       <div class="card row-card">
@@ -158,7 +159,7 @@
   </dialog>
 
   <script src="config.js"></script>
-  <script src="audio.js"></script>
-  <script src="app.js?v=20261213b"></script>
+  <script src="audio.js?v=20261214a"></script>
+  <script src="app.js?v=20261214a"></script>
 </body>
 </html>

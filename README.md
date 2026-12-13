@@ -31,8 +31,16 @@ Halaman web statis ── Vercel (folder web/)
    │  fetch ke alamat di web/config.js
    ▼
 Server ASR ── Azure Container Apps (region East Asia)
-   Starlette + Faster-Whisper small (CPU, int8) + parser v2 + python-chess
+   Starlette + Faster-Whisper small & tiny (CPU, int8) + parser v2 + python-chess
 ```
+
+- Server memuat **dua model Faster-Whisper**:
+  - **tiny** untuk transkripsi **sementara**: selagi pemain bicara, browser mengirim audio yang
+    sudah terkumpul ke `/api/partial` kira-kira tiap 1 detik, dan teksnya langsung tampil
+    (berlabel "sementara"). Hasil ini hanya untuk tampilan dan tidak menyentuh papan.
+  - **small** untuk transkripsi **final**: setelah pemain diam, seluruh ujaran dikirim ke
+    `/api/voice`, lalu teks final menggantikan teks sementara dan dieksekusi oleh parser.
+    Model, prompt, dan parameter final sama dengan yang dipakai di evaluasi.
 
 - Image Docker server dibangun otomatis oleh **GitHub Actions**
   (`.github/workflows/server-image.yml`) dari `server/Dockerfile` setiap ada perubahan
@@ -130,11 +138,14 @@ Catatan:
 
 - **Web:** setiap push ke `main` otomatis di-deploy Vercel (Root Directory = `web`).
 - **Server:** push yang mengubah `app/` atau `server/` memicu GitHub Actions membangun
-  image baru. Setelah build hijau, jalankan di Azure Cloud Shell:
+  image baru. Setelah build hijau, jalankan di Azure Cloud Shell dengan **digest** image,
+  bukan tag `:latest`. Azure menyimpan cache tag, jadi `:latest` bisa tetap memakai image lama.
+  Digest diambil dari halaman Packages GitHub (`voicechess-asr` → versi `latest`, bentuknya
+  `sha256:...`):
 
   ```bash
   az containerapp update -n voicechess-asr -g voicechess-rg \
-    --image ghcr.io/unvariablehuman/voicechess-asr:latest
+    --image ghcr.io/unvariablehuman/voicechess-asr@sha256:<digest>
   ```
 
 ## Catatan

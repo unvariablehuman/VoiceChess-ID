@@ -70,6 +70,9 @@
       }
       return null;
     }
+
+    /** Audio ujaran yang sedang berjalan (setara current_audio() di app/asr.py), untuk transkripsi sementara. */
+    currentAudio() { return this.speaking && this.buf.length ? concat(this.buf) : new Float32Array(0); }
   }
 
   function concat(blocks) {

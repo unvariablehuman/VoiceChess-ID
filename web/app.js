@@ -87,9 +87,11 @@
     try {
       const h = await (await fetch(API + "/health")).json();
       if (h.model_error) { setServer("off", "Model gagal dimuat"); return; }
+      partialOK = h.partial_ready === true;   // server lama tanpa field ini: tanpa transkripsi sementara
       if (h.model_ready) {
         setServer("on", `Server Online · Whisper ${h.model}`);
         if (state === null) loadState();   // server baru bangun: papan belum termuat
+        if (h.partial_model && !h.partial_ready) setTimeout(checkHealth, 5000);   // model sementara masih dimuat
       }
       else { setServer("wait", `Memuat Whisper ${h.model}...`); setTimeout(checkHealth, 3000); }
     } catch (e) {
@@ -221,6 +223,18 @@
   let liveText = false;
   let queue = Promise.resolve();
 
+  // Transkripsi SEMENTARA selagi bicara: tiap ~1 dtk audio ujaran yang sedang berjalan dikirim ke
+  // /api/partial (model tiny di server, tanpa menyentuh papan). Hanya untuk tampilan; yang dieksekusi
+  // tetap hasil final /api/voice (Whisper small).
+  const PARTIAL_EVERY_MS = 1000;
+  const PARTIAL_MIN_S = 0.5;
+  let partialOK = false;     // server punya model sementara yang siap (dari /health)
+  let partialBusy = false;   // masih ada request sementara yang berjalan: jangan kirim lagi
+  let partialEpoch = 0;      // naik tiap ujaran mulai/selesai, jeda, mikrofon mati; balasan lama dibuang
+  let lastPartialAt = 0;
+  let partialText = "";      // teks sementara terakhir untuk ujaran yang sedang berjalan
+  const lat = { partial: null, final: null, audio: null };   // detik
+
   const MIC_UI = {
     off:   { badge: "Mati",    cls: "",          status: "Mikrofon mati",
              hint: 'Tekan "Mulai Bicara", lalu ucapkan mis. "Pion E2 ke E4"' },
@@ -268,12 +282,23 @@
       while (m.pending.length >= VCAudio.BLOCK) {
         const r = m.ep.feed(m.pending.subarray(0, VCAudio.BLOCK));
         m.pending = m.pending.slice(VCAudio.BLOCK);
-        if (r === "start") { micState("rec"); showLive("(mendengarkan...)"); }
+        if (r === "start") {
+          partialEpoch++; partialText = ""; lastPartialAt = performance.now();
+          micState("rec"); showLive("(mendengarkan...)");
+        }
         else if (r && r.audio) {
+          partialEpoch++;                      // ujaran selesai: balasan sementara yang masih di jalan diabaikan
+          const tEnd = performance.now();      // akhir bicara terdeteksi (setelah 700 ms hening, sama dengan desktop)
           if (r.audio.length / VCAudio.SR < VCAudio.MIN_UTTER_S) { micState("ready"); endLive(); continue; }
-          sendVoice(r.audio);
+          sendVoice(r.audio, tEnd);
         }
       }
+      // Tidak dikirim saat sudah hening >= 300 ms: ujaran hampir selesai, dan request yang masih berjalan
+      // saat final dikirim hanya berebut CPU server lalu dibuang.
+      const quietMs = m.ep.silenceRun * VCAudio.BLOCK * 1000 / VCAudio.SR;
+      if (m.ep.speaking && partialOK && !partialBusy && quietMs < 300 &&
+          performance.now() - lastPartialAt >= PARTIAL_EVERY_MS)
+        sendPartial(m.ep.currentAudio());
     };
     src.connect(proc);
     proc.connect(ctx.destination);       // perlu agar onaudioprocess berjalan (keluarannya hening)
@@ -286,6 +311,7 @@
   function stopMic() {
     if (!mic) return;
     clearPause();
+    partialEpoch++;                      // tidak ada lagi teks sementara setelah mikrofon mati
     mic.proc.disconnect(); mic.src.disconnect();
     mic.stream.getTracks().forEach((t) => t.stop());
     mic.ctx.close();
@@ -299,11 +325,57 @@
   function showLive(t) { liveText = true; $("transcript").textContent = t; $("transcript").classList.add("live"); }
   function endLive() { liveText = false; $("transcript").classList.remove("live"); if (state) render(); }
 
-  function sendVoice(audio) {
+  /** Teks sementara + label kecil; diganti teks final saat hasil /api/voice datang. */
+  function showPartial(text, tag) {
+    liveText = true;
+    const el = $("transcript");
+    const t = document.createElement("span");
+    t.className = "partial-tag";
+    t.textContent = tag;
+    el.replaceChildren(t, document.createTextNode(`"${text}"`));
+    el.classList.add("live");
+  }
+
+  const fmtS = (s) => (s == null ? "–" : s.toFixed(1).replace(".", ",") + " dtk");
+  function showLatency() {
+    const el = $("latency");
+    el.hidden = false;
+    el.textContent = `Sementara ${fmtS(lat.partial)} · Final ${fmtS(lat.final)}` +
+                     (lat.audio != null ? ` (audio ${fmtS(lat.audio)})` : "");
+  }
+
+  function sendPartial(audio) {
+    if (paused || result || !mic || audio.length / VCAudio.SR < PARTIAL_MIN_S) return;
+    lastPartialAt = performance.now();
+    partialBusy = true;
+    const epoch = partialEpoch, t0 = performance.now();
+    const fd = new FormData();
+    fd.append("audio", new Blob([VCAudio.encodeWav(audio)], { type: "audio/wav" }), "sementara.wav");
+    fetch(API + "/api/partial", { method: "POST", body: fd })
+      .then(async (res) => {
+        if (res.status === 404) { partialOK = false; return; }   // server versi lama
+        if (res.status === 503) { partialOK = false; setTimeout(checkHealth, 5000); return; }
+        if (!res.ok) return;
+        const out = await res.json();
+        if (out.skipped) return;               // server sibuk: lewati, coba lagi ~1 dtk kemudian
+        lat.partial = (performance.now() - t0) / 1000;
+        showLatency();
+        // Balasan untuk ujaran yang sudah selesai/dibatalkan, atau saat jeda/selesai: abaikan.
+        if (epoch !== partialEpoch || paused || result || !mic || !out.text) return;
+        partialText = out.text;
+        showPartial(out.text, "sementara");
+      })
+      .catch(() => { /* transkripsi sementara opsional: diam saja kalau gagal */ })
+      .finally(() => { partialBusy = false; });
+  }
+
+  function sendVoice(audio, tEnd) {
     if (paused || result) return;
     const epoch = pauseEpoch;
     micState("busy");
-    showLive("(memproses suara...)");
+    if (partialText) showPartial(partialText, "sementara · memproses");   // teks sementara tetap terlihat
+    else showLive("(memproses suara...)");
+    partialText = "";
     const wav = VCAudio.encodeWav(audio);
     queue = queue.then(async () => {
       // Rekaman yang masih antre saat jeda dipasang (mis. ucapan susulan pemain yang baru jalan)
@@ -320,6 +392,11 @@
       try {
         const res = await fetch(API + "/api/voice", { method: "POST", body: fd });
         const out = await res.json();
+        if (res.ok && tEnd) {                 // akhir bicara -> hasil final diterima browser
+          lat.final = (performance.now() - tEnd) / 1000;
+          lat.audio = out.audio_s;
+          showLatency();
+        }
         liveText = false; $("transcript").classList.remove("live");
         if (!res.ok) { micState(mic ? "ready" : "off", out.error || `Server ${res.status}`); return; }
         if (out.ignored || !out.heard) {
@@ -364,6 +441,7 @@
   function setPause() {
     paused = true;
     pauseEpoch++;
+    partialEpoch++;          // jeda giliran: tidak ada teks sementara sampai pemain berikutnya siap
     liveText = false; $("transcript").classList.remove("live");
     updatePauseUI();
     micState(mic ? "ready" : "off");
