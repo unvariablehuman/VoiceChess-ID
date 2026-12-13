@@ -14,7 +14,7 @@
       document.documentElement.dataset.theme = t;
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261120b">
+  <link rel="stylesheet" href="style.css?v=20261213a">
 </head>
 <body class="landing-open">
   <!-- ==================== LANDING (hilang saat "Mulai Bermain") ==================== -->
@@ -51,10 +51,14 @@
 
   <main class="layout app-part" inert>
     <!-- ======================= PAPAN ======================= -->
-    <section class="card game">
+    <section class="card game" id="gameCard">
       <div class="card-head">
         <span class="head-title"><svg class="i ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"/><path d="M5 21h14"/></svg> Permainan Catur</span>
         <span class="turn-pill"><span class="turn-dot" id="turnDot"></span><span id="turnText">Giliran Putih</span></span>
+      </div>
+      <div class="result-banner" id="resultBanner" role="status" hidden>
+        <span class="rb-text"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg><span id="bannerText">Permainan selesai</span></span>
+        <button class="rb-btn" id="bannerAgain"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>Main Lagi</button>
       </div>
       <div class="board-wrap">
         <div class="ranks" id="ranks"></div>
@@ -87,8 +91,7 @@
           <input id="typeInput" maxlength="80" placeholder="atau ketik perintah lalu Enter…">
         </form>
         <div class="opts">
-          <label class="switch"><input type="checkbox" id="twoPlayer"><span class="slider" aria-hidden="true"></span>Mode 2 Pemain</label>
-          <label class="chk" id="autoFlipWrap"><input type="checkbox" id="autoFlip" disabled>Balik papan otomatis tiap giliran</label>
+          <label class="chk" id="autoFlipWrap"><input type="checkbox" id="autoFlip">Balik papan otomatis tiap giliran</label>
         </div>
       </div>
 
@@ -120,6 +123,7 @@
         <button id="histBtn"><svg class="i aic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Riwayat</button>
         <button id="flipBtn"><svg class="i aic" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>Balik Papan</button>
         <button id="newBtn"><svg class="i aic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>Papan Baru</button>
+        <button id="resignBtn" disabled><svg class="i aic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>Menyerah</button>
       </div>
     </section>
   </main>
@@ -135,8 +139,29 @@
     <ol id="history" class="history"></ol>
   </dialog>
 
+  <dialog id="resultDialog" class="result-dlg" aria-labelledby="resultTitle">
+    <div class="res-icon" id="resultIcon" aria-hidden="true"></div>
+    <h2 class="res-title" id="resultTitle">Skakmat!</h2>
+    <p class="res-text" id="resultText">Putih menang</p>
+    <p class="res-sub" id="resultSub">dalam 1 langkah</p>
+    <div class="res-actions">
+      <button class="res-primary" id="resAgain"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>Main Lagi</button>
+      <button id="resView"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>Lihat Papan</button>
+      <button id="resHist"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Riwayat</button>
+    </div>
+  </dialog>
+
+  <dialog id="resignDialog" class="result-dlg" aria-labelledby="resignTitle">
+    <h2 class="res-title small" id="resignTitle">Yakin Putih menyerah?</h2>
+    <p class="res-sub">Hasil langsung ditetapkan dan papan dikunci.</p>
+    <div class="res-actions two">
+      <button class="res-danger" id="resignYes"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>Ya, menyerah</button>
+      <button id="resignNo">Batal</button>
+    </div>
+  </dialog>
+
   <script src="config.js"></script>
   <script src="audio.js"></script>
-  <script src="app.js?v=20261120b"></script>
+  <script src="app.js?v=20261213a"></script>
 </body>
 </html>

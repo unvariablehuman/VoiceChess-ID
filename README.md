@@ -17,8 +17,9 @@ Proyek mata kuliah Speech Recognition.
 - Validasi langkah: langkah ilegal ditolak, langkah yang mirip ditawarkan untuk dikonfirmasi.
 - Bisa juga mengetik perintah atau mengklik bidak.
 - Versi desktop (Pygame) dan versi web (HTML/CSS/JS + server ASR).
-- Versi web: tampilan responsif (laptop, tablet, HP), mode gelap/terang, dan
-  Mode 2 Pemain dengan jeda antar giliran.
+- Versi web: tampilan responsif (laptop, tablet, HP), mode gelap/terang,
+  permainan 2 pemain bergiliran (mikrofon dijeda sampai pemain berikutnya menekan Siap),
+  pengumuman skakmat/remis, dan tombol Menyerah.
 
 ## Arsitektur versi web
 

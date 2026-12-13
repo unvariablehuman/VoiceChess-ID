@@ -35,10 +35,17 @@
     else if (grew && st.last_move) setParse(arrow(st.last_move), "ok");
     else setParse("-", "bad");
     prevHistLen = st.history.length;
-    // Mode 2 Pemain: jeda suara HANYA setelah langkah benar-benar dijalankan (riwayat bertambah).
+    // Giliran bergantian: jeda HANYA setelah langkah benar-benar dijalankan (riwayat bertambah).
     // Konfirmasi Ya/Tidak, langkah tidak sah, atau suara yang diabaikan tidak menambah riwayat.
     if (source === "load") clearPause();
-    else if (grew && twoPlayer && mic && !st.game_over) setPause();
+    else if (grew && !st.game_over) setPause();
+    // Akhir permainan: papan baru / posisi belum selesai menghapus hasil (termasuk "menyerah" yang
+    // hanya diketahui tampilan); posisi selesai dikunci, dialog hanya muncul saat baru saja selesai.
+    if (source === "load" && !st.game_over) result = null;
+    if (st.game_over && !result) {        // hasil pertama disimpan: message berikutnya bisa berganti
+      result = resultFromState(st);
+      finishGame(source !== "load");
+    }
     render();
   }
 
@@ -192,10 +199,11 @@
       ? cap.map((x) => `<span class="pc-${x.color}">${x.g}︎</span>`).join("") : "-";
     const n = state.history.length;
     $("lastChip").textContent = state.last_move ? `${Math.ceil(n / 2)}. ${arrow(state.last_move)}` : "-";
+    updateLock();
   }
 
   function onSquare(name, piece) {
-    if (!state || state.game_over) return;
+    if (!state || state.game_over || result) return;     // papan terkunci setelah permainan selesai
     const mine = piece && ((piece === piece.toUpperCase()) === (state.turn === "w"));
     if (selected && (state.legal[selected] || []).includes(name)) {
       act("/api/move", { from: selected, to: name });
@@ -235,6 +243,7 @@
   }
 
   async function startMic() {
+    if (result) return;                  // permainan selesai: mikrofon tidak bisa dinyalakan
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       micState("off", "Browser ini tidak mendukung mikrofon (butuh HTTPS atau localhost).");
       return;
@@ -291,14 +300,15 @@
   function endLive() { liveText = false; $("transcript").classList.remove("live"); if (state) render(); }
 
   function sendVoice(audio) {
-    if (paused) return;
+    if (paused || result) return;
     const epoch = pauseEpoch;
     micState("busy");
     showLive("(memproses suara...)");
     const wav = VCAudio.encodeWav(audio);
     queue = queue.then(async () => {
-      // Rekaman yang masih antre saat jeda dipasang (mis. ucapan susulan pemain yang baru jalan) dibuang.
-      if (paused || epoch !== pauseEpoch) {
+      // Rekaman yang masih antre saat jeda dipasang (mis. ucapan susulan pemain yang baru jalan)
+      // atau saat permainan sudah selesai dibuang, tidak dikirim ke server.
+      if (paused || result || epoch !== pauseEpoch) {
         liveText = false; $("transcript").classList.remove("live");
         if (state) render();
         micState(mic ? "ready" : "off");
@@ -330,14 +340,15 @@
     });
   }
 
-  // --------------------------------------------------- mode 2 pemain ----
-  let twoPlayer = false;
+  // ------------------------------------------- giliran bergantian (2 pemain) ----
+  // Satu-satunya cara main: dua pemain bergiliran. Setelah langkah dijalankan, suara dijeda sampai
+  // pemain berikutnya menekan "<Warna> Siap" atau Spasi. Di posisi awal Putih langsung boleh bicara.
   let autoFlip = false;
   let paused = false;
   let pauseEpoch = 0;      // naik tiap jeda dipasang; rekaman dari epoch lama tidak dikirim
   try {
-    twoPlayer = localStorage.getItem("vc_two_player") === "1";
     autoFlip = localStorage.getItem("vc_auto_flip") === "1";
+    localStorage.removeItem("vc_two_player");      // sisa versi lama (toggle Mode 2 Pemain)
   } catch (e) { /* mode privat */ }
 
   function updatePauseUI() {
@@ -356,10 +367,10 @@
     pauseEpoch++;
     liveText = false; $("transcript").classList.remove("live");
     updatePauseUI();
-    micState("ready");
+    micState(mic ? "ready" : "off");
   }
 
-  /** Lepas jeda tanpa efek lain (Papan Baru, mikrofon dimatikan, mode dimatikan). */
+  /** Lepas jeda tanpa efek lain (Papan Baru, mikrofon dimatikan, permainan selesai). */
   function clearPause() {
     if (!paused) return;
     paused = false;
@@ -372,22 +383,10 @@
   function resume() {
     if (!paused) return;
     clearPause();
-    if (twoPlayer && autoFlip && state) { flipped = state.turn === "b"; render(); }
+    if (autoFlip && state) { flipped = state.turn === "b"; render(); }
   }
 
-  function syncOpts() {
-    $("twoPlayer").checked = twoPlayer;
-    $("autoFlip").checked = autoFlip;
-    $("autoFlip").disabled = !twoPlayer;
-    $("autoFlipWrap").classList.toggle("off", !twoPlayer);
-  }
-
-  $("twoPlayer").addEventListener("change", (e) => {
-    twoPlayer = e.target.checked;
-    try { localStorage.setItem("vc_two_player", twoPlayer ? "1" : "0"); } catch (err) { /* abaikan */ }
-    if (!twoPlayer) clearPause();
-    syncOpts();
-  });
+  $("autoFlip").checked = autoFlip;
   $("autoFlip").addEventListener("change", (e) => {
     autoFlip = e.target.checked;
     try { localStorage.setItem("vc_auto_flip", autoFlip ? "1" : "0"); } catch (err) { /* abaikan */ }
@@ -397,11 +396,102 @@
     if (!paused || e.code !== "Space" || e.repeat) return;
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-    if ($("histDialog").open) return;
+    if (document.querySelector("dialog[open]")) return;
     e.preventDefault();      // cegah Spasi ikut "mengklik" tombol yang sedang fokus
     resume();
   });
-  syncOpts();
+
+  // ---------------------------------------------------- akhir permainan ----
+  // result: null selama permainan berjalan; {kind: "mate"|"draw"|"resign", ...} setelah selesai.
+  // Skakmat/remis dibaca dari state server; "menyerah" hanya diketahui tampilan.
+  let result = null;
+  const WARNA = { w: "Putih", b: "Hitam" };
+  const RESULT_ICON = {
+    // Lucide: trophy, equal, flag
+    mate: lucide('<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>'),
+    draw: lucide('<line x1="5" x2="19" y1="9" y2="9"/><line x1="5" x2="19" y1="15" y2="15"/>'),
+    resign: lucide('<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>'),
+  };
+
+  /** Hasil dari field state: game_over + check => skakmat (pemenang = yang BUKAN sedang giliran);
+   *  game_over tanpa check => remis, alasannya dari message, mis. "Remis (pat)." */
+  function resultFromState(st) {
+    const moves = Math.ceil(st.history.length / 2);
+    if (st.check) {
+      const winner = WARNA[st.turn === "w" ? "b" : "w"];
+      return { kind: "mate", title: "Skakmat!", text: `${winner} menang`, moves };
+    }
+    const m = /Remis\s*\(([^)]+)\)/i.exec(st.message || "");
+    let reason = m ? m[1].trim() : "permainan berakhir seri";
+    if (/diklaim/i.test(st.message || "")) reason = "pengulangan posisi / aturan 50 langkah";
+    return { kind: "draw", title: "Remis", text: reason.charAt(0).toUpperCase() + reason.slice(1), moves };
+  }
+
+  /** Kunci papan, matikan mikrofon, lalu (opsional) tampilkan dialog hasil. */
+  function finishGame(showDialog) {
+    stopMic();
+    clearPause();
+    selected = null;
+    if (showDialog) showResult();
+  }
+
+  function showResult() {
+    if (!result) return;
+    $("resultIcon").innerHTML = RESULT_ICON[result.kind];
+    $("resultIcon").className = "res-icon " + result.kind;
+    $("resultTitle").textContent = result.title;
+    $("resultText").textContent = result.text;
+    $("resultSub").textContent = result.moves ? `dalam ${result.moves} langkah` : "";
+    if (!$("resultDialog").open) $("resultDialog").showModal();
+    $("resView").focus({ preventScroll: true });
+  }
+
+  /** Status kunci tampilan: dipanggil setiap render. */
+  function updateLock() {
+    const over = !!result;
+    $("gameCard").classList.toggle("over", over);
+    $("resultBanner").hidden = !over;
+    if (over) {
+      const t = result.kind === "draw" ? `Remis (${result.text.toLowerCase()})` : result.text;
+      $("bannerText").textContent = "Permainan selesai: " + t;
+    }
+    $("typeInput").disabled = over;
+    $("micBtn").disabled = over;
+    $("orbBtn").disabled = over;
+    $("resignBtn").disabled = over || !state || !state.history.length;
+  }
+
+  function newGame() {
+    ["resultDialog", "resignDialog", "histDialog"].forEach((id) => { if ($(id).open) $(id).close(); });
+    result = null;
+    prevHistLen = 0;
+    act("/api/new", {}, "load");
+  }
+
+  function askResign() {
+    if (!state || result || !state.history.length) return;
+    $("resignTitle").textContent = `Yakin ${WARNA[state.turn]} menyerah?`;
+    $("resignDialog").showModal();
+    $("resignNo").focus({ preventScroll: true });
+  }
+
+  function resign() {
+    $("resignDialog").close();
+    if (!state || result || !state.history.length) return;
+    const loser = WARNA[state.turn], winner = WARNA[state.turn === "w" ? "b" : "w"];
+    result = { kind: "resign", title: "Menyerah", text: `${winner} menang (${loser} menyerah)`,
+               moves: Math.ceil(state.history.length / 2) };
+    finishGame(true);
+    render();
+  }
+
+  $("resignBtn").addEventListener("click", askResign);
+  $("resignYes").addEventListener("click", resign);
+  $("resignNo").addEventListener("click", () => $("resignDialog").close());
+  $("resAgain").addEventListener("click", newGame);
+  $("bannerAgain").addEventListener("click", newGame);
+  $("resView").addEventListener("click", () => $("resultDialog").close());
+  $("resHist").addEventListener("click", () => $("histDialog").showModal());   // tampil di atas dialog hasil
 
   // ------------------------------------------------------------- tema ----
   // Tema awal sudah dipasang skrip di <head>. Ikut sistem sampai pengguna memilih manual.
@@ -432,7 +522,7 @@
   function showLanding() {
     const lp = $("landing");
     if (mic) stopMic();
-    if ($("histDialog").open) $("histDialog").close();
+    document.querySelectorAll("dialog[open]").forEach((d) => d.close());
     document.querySelectorAll(".app-part").forEach((el) => { el.inert = true; });
     document.body.classList.add("landing-open");
     lp.hidden = false;
@@ -456,7 +546,7 @@
   $("orbBtn").addEventListener("click", toggleMic);
   $("yesBtn").addEventListener("click", () => act("/api/confirm", { yes: true }));
   $("noBtn").addEventListener("click", () => act("/api/confirm", { yes: false }));
-  $("newBtn").addEventListener("click", () => { prevHistLen = 0; act("/api/new", {}, "load"); });
+  $("newBtn").addEventListener("click", newGame);
   $("flipBtn").addEventListener("click", () => { flipped = !flipped; render(); });
   $("histBtn").addEventListener("click", () => $("histDialog").showModal());
   $("histClose").addEventListener("click", () => $("histDialog").close());
