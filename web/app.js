@@ -343,12 +343,11 @@
   // ------------------------------------------- giliran bergantian (2 pemain) ----
   // Satu-satunya cara main: dua pemain bergiliran. Setelah langkah dijalankan, suara dijeda sampai
   // pemain berikutnya menekan "<Warna> Siap" atau Spasi. Di posisi awal Putih langsung boleh bicara.
-  let autoFlip = false;
   let paused = false;
   let pauseEpoch = 0;      // naik tiap jeda dipasang; rekaman dari epoch lama tidak dikirim
   try {
-    autoFlip = localStorage.getItem("vc_auto_flip") === "1";
     localStorage.removeItem("vc_two_player");      // sisa versi lama (toggle Mode 2 Pemain)
+    localStorage.removeItem("vc_auto_flip");       // sisa versi lama (opsi balik papan otomatis)
   } catch (e) { /* mode privat */ }
 
   function updatePauseUI() {
@@ -383,14 +382,8 @@
   function resume() {
     if (!paused) return;
     clearPause();
-    if (autoFlip && state) { flipped = state.turn === "b"; render(); }
   }
 
-  $("autoFlip").checked = autoFlip;
-  $("autoFlip").addEventListener("change", (e) => {
-    autoFlip = e.target.checked;
-    try { localStorage.setItem("vc_auto_flip", autoFlip ? "1" : "0"); } catch (err) { /* abaikan */ }
-  });
   $("readyBtn").addEventListener("click", resume);
   document.addEventListener("keydown", (e) => {
     if (!paused || e.code !== "Space" || e.repeat) return;
