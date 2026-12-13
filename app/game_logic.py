@@ -8,6 +8,9 @@ Dipakai oleh board_ui.py (tampilan) dan nanti main.py (mikrofon).
 Uji tanpa layar:   python game_logic.py
 Butuh: pip install python-chess   + voicechess_parser.py (v2 atau v2.1) di folder yang sama
 """
+from dataclasses import replace
+from itertools import product
+
 import chess
 
 from voicechess_parser import parse, resolve
@@ -23,6 +26,17 @@ NAMA_PROMO = {chess.QUEEN: "menteri", chess.ROOK: "benteng",
 WARNA = {chess.WHITE: "Putih", chess.BLACK: "Hitam"}
 PIECE_EN = {"pawn": chess.PAWN, "knight": chess.KNIGHT, "bishop": chess.BISHOP,
             "rook": chess.ROOK, "queen": chess.QUEEN, "king": chess.KING}
+
+# Huruf kolom yang sering tertukar oleh Whisper: huruf yang TERDENGAR -> huruf yang mungkin
+# DIMAKSUD. Sumber: error analysis dataset (salah_dengar_per_konfigurasi.csv, konfigurasi
+# small+prompt): a4->e4 10x, h4->e4 4x, a6->e6 3x; di model lebih kecil e2<->a2, e3->a3.
+# Dipakai hanya kalau langkah yang terdengar TIDAK legal, dan hasilnya selalu ditanyakan dulu.
+# Dicoba bertingkat: tingkat 1 (kesalahan paling sering, 'E' yang terdengar) dulu; tingkat 2
+# (arah sebaliknya, lebih jarang) hanya kalau tingkat 1 tidak menghasilkan langkah legal.
+CONFUSABLE_FILES = (
+    {"e": "ah"},             # tingkat 1: A/H terdengar 'E'
+    {"a": "e", "h": "e"},    # tingkat 2: E terdengar 'A' atau 'H'
+)
 
 
 def uraikan(board, move):
@@ -141,7 +155,12 @@ class GameController:
         elif status == "mismatch":
             self._handle_mismatch(r, note)
         elif status == "illegal":
-            self.message = self._explain_illegal(r)
+            guess = self._guess_confusable(r)
+            if guess:
+                move, heard = guess
+                self._ask(move, f" (mungkin terdengar '{heard}')")
+            else:
+                self.message = self._explain_illegal(r)
         else:
             self.message = "Perintah tidak dikenali sebagai langkah."
 
@@ -159,6 +178,45 @@ class GameController:
             real = self.board.piece_at(src)
             isi = NAMA[real.piece_type].lower() if real else "kosong"
             self.message = f"Di {r.src.upper()} ada {isi}, bukan {self._nama_en(r.piece)}."
+
+    def _guess_confusable(self, r):
+        """Langkah ilegal -> coba tukar huruf kolom petak asal dan/atau tujuan menurut
+        CONFUSABLE_FILES. Return (move, huruf_terdengar) kalau tepat SATU kandidat legal
+        (bidaknya cocok dengan yang disebut), selain itu None (pakai pesan lama)."""
+        if r.kind != "move" or not r.dst:
+            return None
+        if r.src:
+            p = self.board.piece_at(chess.parse_square(r.src))
+            if p is not None and p.color != self.board.turn:
+                return None                       # bidak lawan: bukan salah dengar kolom
+        swaps = {}
+        for tier in CONFUSABLE_FILES:             # kumulatif: tingkat 2 = tingkat 1 + 2
+            for heard, means in tier.items():
+                swaps.setdefault(heard, "")
+                swaps[heard] += means
+
+            def variants(sq):
+                if not sq:
+                    return [sq]
+                return [sq] + [f + sq[1] for f in swaps.get(sq[0], "")]
+
+            found = {}
+            for src, dst in product(variants(r.src), variants(r.dst)):
+                if (src, dst) == (r.src, r.dst):
+                    continue
+                status, moves, _ = resolve(self.board, replace(r, src=src, dst=dst))
+                if status == "ok":
+                    heard = {a[0].upper() for a, b in ((r.src, src), (r.dst, dst))
+                             if a and a != b}
+                    found.setdefault(moves[0], heard)
+                elif status == "ambiguous":
+                    return None                   # lebih dari satu kemungkinan
+            if len(found) == 1:
+                move, heard = next(iter(found.items()))
+                return move, "/".join(sorted(heard))
+            if found:
+                return None                       # >1 kandidat legal: jangan menebak
+        return None
 
     def _explain_illegal(self, r):
         if r.kind == "castle":
@@ -280,6 +338,69 @@ def _run_tests():
     g4 = GameController()
     check("mouse: langkah legal", g4.mouse_move(chess.E2, chess.E4))
     check("mouse: langkah ilegal ditolak", not g4.mouse_move(chess.E7, chess.E4))
+
+    # --- huruf kolom yang sering tertukar (A/E, H/E) ---
+    g5 = GameController()
+    g5.handle_text("Pion A2 ke E4")                # tujuan A4 terdengar E4
+    check("A2 ke E4 -> ditawari A2 ke A4", g5.pending is not None
+          and g5.pending.uci() == "a2a4" and "Pion A2 ke A4" in g5.message
+          and "(mungkin terdengar 'E')" in g5.message and not g5.board.move_stack)
+    print("     ", g5.message)
+    g5.handle_text("ya")
+    check("'ya' menjalankan a2a4", g5.board.peek().uci() == "a2a4")
+
+    g5 = GameController()
+    g5.handle_text("Pion A2 ke E4")
+    g5.handle_text("tidak")
+    check("'tidak' membatalkan tebakan", g5.pending is None and not g5.board.move_stack)
+
+    g5 = GameController()
+    g5.handle_text("Pion E2 ke E5")                # tidak ada tebakan yang legal
+    check("E2 ke E5 ditolak", g5.pending is None and not g5.board.move_stack
+          and "tidak legal" in g5.message)
+    print("     ", g5.message)
+
+    g5 = GameController()
+    g5.handle_text("Pion E7 ke E5")                # bidak Hitam saat giliran Putih
+    check("E7 ke E5 (giliran Putih) -> pesan lama", g5.pending is None
+          and "milik Hitam" in g5.message)
+    print("     ", g5.message)
+
+    g5 = GameController()
+    g5.handle_text("Pion E2 ke E4")
+    check("langkah legal tetap langsung jalan", g5.pending is None
+          and g5.board.peek().uci() == "e2e4")
+
+    g5 = GameController()
+    g5.handle_text("Kuda ke E3")                   # A3 (Nb1) dan H3 (Ng1) sama-sama legal
+    check("Kuda ke E3: dua kandidat -> ditolak", g5.pending is None
+          and not g5.board.move_stack)
+    print("     ", g5.message)
+
+    g5 = GameController()
+    g5.handle_text("Pion E2 ke H4")                # asal H2 terdengar E2 (tingkat 1)
+    check("E2 ke H4 -> ditawari H2 ke H4", g5.pending is not None
+          and g5.pending.uci() == "h2h4")
+    print("     ", g5.message)
+
+    g5 = GameController()
+    g5.handle_text("Pion E2 ke A4")                # asal A2 terdengar E2 (tingkat 1)
+    check("E2 ke A4 -> ditawari A2 ke A4 (bukan E2 ke E4)", g5.pending is not None
+          and g5.pending.uci() == "a2a4")
+    print("     ", g5.message)
+
+    g5 = GameController()
+    for t in ["Pion E2 ke E4", "Pion E7 ke E5"]:
+        g5.handle_text(t)
+    g5.handle_text("Raja E1 ke A2")                # tingkat 2: E2 terdengar 'A2'
+    check("tingkat 2: Raja E1 ke A2 -> ditawari Raja E1 ke E2", g5.pending is not None
+          and g5.pending.uci() == "e1e2" and "(mungkin terdengar 'A')" in g5.message)
+    print("     ", g5.message)
+    g5.handle_text("tidak")
+    g5.handle_text("Kuda E1 ke F3")                # mismatch (di E1 ada raja): jalur lama
+    check("bidak salah sebut tidak ikut ditebak kolomnya", g5.pending is None
+          and len(g5.board.move_stack) == 2)
+    print("     ", g5.message)
 
     print("\nSemua tes logika lulus." if not fails else f"\n{fails} tes gagal.")
     return fails
