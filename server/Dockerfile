@@ -10,9 +10,10 @@ WORKDIR /code
 COPY server/requirements.txt server/requirements.txt
 RUN pip install --no-cache-dir -r server/requirements.txt
 
-# Unduh model saat build, supaya server tidak mengunduh 460 MB setiap kali menyala
+# Unduh model saat build, supaya server tidak mengunduh 460 MB setiap kali menyala:
+# small = transkripsi final, tiny = transkripsi sementara (PARTIAL_MODEL)
 ENV HF_HOME=/code/.cache
-RUN python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')"
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8'); WhisperModel('tiny', device='cpu', compute_type='int8')"
 
 COPY app/ app/
 COPY server/ server/

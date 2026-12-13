@@ -5,6 +5,8 @@ Membungkus kode yang SAMA dengan aplikasi desktop dan evaluasi:
   app/voicechess_parser.py (v2)   app/game_logic.py   app/asr.py (prompt + filter halusinasi)
 Halaman web (di Vercel) mengirim rekaman tiap perintah ke sini, server mentranskripsi
 dengan Faster-Whisper, menjalankan perintah di papan, lalu mengembalikan keadaan papan.
+Selagi pemain bicara, halaman juga mengirim potongan audio ke /api/partial: model kecil
+(tiny) memberi transkripsi SEMENTARA untuk tampilan saja, tanpa menyentuh papan.
 
 Jalankan lokal (dari folder Project):
     pip install -r server/requirements.txt
@@ -12,6 +14,7 @@ Jalankan lokal (dari folder Project):
 
 Variabel lingkungan (opsional):
     WHISPER_MODEL=small   WHISPER_DEVICE=cpu   WHISPER_COMPUTE=int8
+    PARTIAL_MODEL=tiny    (model transkripsi sementara; "none" = mati)
     ALLOWED_ORIGINS=https://nama-proyek.vercel.app   (default: semua)
     PORT=7860
 """
@@ -39,6 +42,9 @@ from asr import PROMPT, is_hallucination                        # noqa: E402
 from game_logic import GameController                           # noqa: E402
 
 MODEL_NAME = os.environ.get("WHISPER_MODEL", "small")
+PARTIAL_MODEL = os.environ.get("PARTIAL_MODEL", "tiny").strip()
+if PARTIAL_MODEL.lower() in ("", "none", "off", "0"):
+    PARTIAL_MODEL = None
 DEVICE = os.environ.get("WHISPER_DEVICE", "cpu")
 COMPUTE = os.environ.get("WHISPER_COMPUTE", "int8")
 MAX_AUDIO_BYTES = 3 * 1024 * 1024        # ~1,5 menit WAV 16 kHz; satu perintah jauh lebih kecil
@@ -64,6 +70,30 @@ def _load_model():
     except Exception as e:                                               # tampilkan di /health
         _model_error = repr(e)
         print(f"[server] model gagal dimuat: {e}", flush=True)
+
+
+# Model kedua KHUSUS transkripsi sementara (tampilan saja), seperti PARTIAL_MODEL di app/asr.py.
+# Lock-nya terpisah dari model final dan diambil tanpa menunggu: kalau sedang sibuk, permintaan
+# dilewati, jadi transkripsi sementara tidak pernah mengantre di depan transkripsi final.
+# Selama model final sedang bekerja, transkripsi sementara juga dilewati supaya kedua model
+# tidak berebut core CPU (final tetap secepat tanpa partial).
+_partial_model = None
+_partial_error = None
+_partial_lock = threading.Lock()
+
+
+def _load_partial_model():
+    global _partial_model, _partial_error
+    try:
+        from faster_whisper import WhisperModel
+        import numpy as np
+        m = WhisperModel(PARTIAL_MODEL, device=DEVICE, compute_type=COMPUTE)
+        m.transcribe(np.zeros(SR, np.float32), language="id")            # pemanasan
+        _partial_model = m
+        print(f"[server] model sementara {PARTIAL_MODEL} siap", flush=True)
+    except Exception as e:
+        _partial_error = repr(e)
+        print(f"[server] model sementara gagal dimuat: {e}", flush=True)
 
 
 def decode_audio(data: bytes):
@@ -109,6 +139,22 @@ def transcribe(audio):
         keep = [s.text.strip() for s in segs
                 if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
         return " ".join(keep).strip(), time.perf_counter() - t
+
+
+def transcribe_partial(audio):
+    """Transkripsi sementara: model partial, beam 1, prompt sama.
+    None kalau model sementara sedang sibuk atau model final sedang mentranskripsi."""
+    if _model_lock.locked() or not _partial_lock.acquire(blocking=False):
+        return None
+    try:
+        t = time.perf_counter()
+        segs, _ = _partial_model.transcribe(audio, language="id", beam_size=1, vad_filter=True,
+                                            initial_prompt=PROMPT, condition_on_previous_text=False)
+        keep = [s.text.strip() for s in segs
+                if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
+        return " ".join(keep).strip(), time.perf_counter() - t
+    finally:
+        _partial_lock.release()
 
 
 def log_latency(text, audio_s, whisper_s, ignored):
@@ -178,7 +224,8 @@ async def home(request):
 
 async def health(request):
     return JSONResponse({"ok": True, "model": MODEL_NAME, "device": DEVICE,
-                         "model_ready": _model is not None, "model_error": _model_error})
+                         "model_ready": _model is not None, "model_error": _model_error,
+                         "partial_model": PARTIAL_MODEL, "partial_ready": _partial_model is not None})
 
 
 async def new_game(request):
@@ -256,9 +303,48 @@ async def voice(request):
     return JSONResponse(out)
 
 
+async def partial(request):
+    """Form multipart: audio (WAV) yang sedang diucapkan. Hanya teks sementara untuk tampilan:
+    tidak membaca/mengubah sesi atau papan, tidak dicatat di log latency."""
+    if _partial_model is None:
+        msg = ("Transkripsi sementara dimatikan (PARTIAL_MODEL=none)." if PARTIAL_MODEL is None
+               else "Model sementara sedang dimuat." if _partial_error is None
+               else f"Model sementara gagal dimuat: {_partial_error}")
+        return JSONResponse({"error": msg}, status_code=503)
+    if _partial_lock.locked() or _model_lock.locked():   # sibuk: jangan membaca/mendekode sia-sia
+        return JSONResponse({"skipped": True})
+    form = await request.form()
+    upload = form.get("audio")
+    if upload is None:
+        return JSONResponse({"error": "audio tidak ada"}, status_code=400)
+    data = await upload.read()
+    if not data or len(data) > MAX_AUDIO_BYTES:
+        return JSONResponse({"error": "ukuran audio tidak valid"}, status_code=400)
+    try:
+        audio = decode_audio(data)
+    except (subprocess.CalledProcessError, ValueError) as e:
+        return JSONResponse({"error": f"audio tidak bisa dibaca ({e})"}, status_code=400)
+
+    import anyio
+    try:
+        out = await anyio.to_thread.run_sync(transcribe_partial, audio)
+    except Exception as e:
+        print(f"[server] transkripsi sementara gagal: {e!r}", flush=True)
+        return JSONResponse({"error": f"transkripsi sementara gagal: {e}"}, status_code=500)
+    if out is None:
+        return JSONResponse({"skipped": True})
+    text, partial_s = out
+    if text and is_hallucination(text):
+        text = ""
+    return JSONResponse({"text": text, "partial_s": round(partial_s, 3),
+                         "audio_s": round(len(audio) / SR, 2)})
+
+
 @asynccontextmanager
 async def lifespan(app):
     threading.Thread(target=_load_model, daemon=True).start()   # model dimuat di latar
+    if PARTIAL_MODEL:
+        threading.Thread(target=_load_partial_model, daemon=True).start()
     yield
 
 
@@ -272,6 +358,7 @@ app = Starlette(
         Route("/api/confirm", confirm, methods=["POST"]),
         Route("/api/move", move, methods=["POST"]),
         Route("/api/voice", voice, methods=["POST"]),
+        Route("/api/partial", partial, methods=["POST"]),
     ],
     middleware=[Middleware(CORSMiddleware, allow_origins=origins,
                            allow_methods=["GET", "POST"], allow_headers=["*"])],
