@@ -225,8 +225,7 @@ body.landing-open { overflow: hidden; }
            text-align: center; padding: 0 20px 12vh; }
 .lp-knight { font: clamp(72px, 16vh, 120px)/1 "Segoe UI Symbol", "DejaVu Sans", "Noto Sans Symbols 2", serif; }
 .lp-title { margin: 14px 0 10px; font-size: clamp(38px, 5.4vw, 60px); line-height: 1.05; font-weight: 600; letter-spacing: -.035em; }
-.lp-sub { margin: 0; max-width: 34em; font-size: clamp(15px, 1.3vw, 17px); color: var(--text2); }
-.lp-sample { margin: 26px 0 30px; font-size: clamp(22px, 2.4vw, 30px); font-weight: 600; letter-spacing: -.02em; color: var(--muted); }
+.lp-sub { margin: 0 0 30px; max-width: 34em; font-size: clamp(15px, 1.3vw, 17px); color: var(--text2); }
 .lp-play { height: 48px; padding: 0 30px; font-size: 16px; }
 
 /* ------------------------------------------------------------ desktop: satu layar tanpa scroll */
