@@ -123,6 +123,7 @@
   /** Teks sekunder di kanan baris hasil. */
   function resultMessage() {
     const msg = (state && state.message) || "";
+    if (result) return resultLabel();          // permainan selesai: hasilnya, bukan "silakan bicara"
     if (parseKind !== "ok") return msg;
     if (/Skakmat|Remis/.test(msg)) return msg.slice(msg.indexOf(". ") + 2);   // tanpa uraian langkah
     const who = WARNA[state.turn];
@@ -593,15 +594,17 @@
     $("resView").focus({ preventScroll: true });
   }
 
+  /** Hasil singkat, mis. "Hitam menang", "Putih menang (Hitam menyerah)", "Remis (pat)". */
+  function resultLabel() {
+    return result.kind === "draw" ? `Remis (${result.text.toLowerCase()})` : result.text;
+  }
+
   /** Status kunci tampilan: dipanggil setiap render. */
   function updateLock() {
     const over = !!result;
     $("gameCard").classList.toggle("over", over);
     $("resultBanner").hidden = !over;
-    if (over) {
-      const t = result.kind === "draw" ? `Remis (${result.text.toLowerCase()})` : result.text;
-      $("bannerText").textContent = "Permainan selesai: " + t;
-    }
+    if (over) $("bannerText").textContent = "Permainan selesai: " + resultLabel();
     $("typeInput").disabled = over;
     $("micBtn").disabled = over;
     $("resignBtn").disabled = over || !state || !state.history.length;
