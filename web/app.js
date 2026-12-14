@@ -27,13 +27,15 @@
   function apply(st, source) {
     const grew = st.history.length > prevHistLen;
     state = st;
+    notice = "";
     session = st.session;
     try { localStorage.setItem("vc_session", session); } catch (e) { /* abaikan */ }
     selected = null;
-    if (source === "load") setParse("-", null);
+    if (source === "load") setParse("–", null);
     else if (st.pending) setParse(arrow(st.pending), "ask");
     else if (grew && st.last_move) setParse(arrow(st.last_move), "ok");
-    else setParse("-", "bad");
+    else if (/^Dibatalkan/.test(st.message || "")) setParse("–", "info");
+    else setParse("–", "bad");
     prevHistLen = st.history.length;
     // Giliran bergantian: jeda HANYA setelah langkah benar-benar dijalankan (riwayat bertambah).
     // Konfirmasi Ya/Tidak, langkah tidak sah, atau suara yang diabaikan tidak menambah riwayat.
@@ -51,15 +53,20 @@
 
   async function act(path, body, source = "action") {
     try { apply(await post(path, body), source); }
-    catch (e) { $("message").textContent = "Tidak bisa menghubungi server: " + e.message; setServer("off"); }
+    catch (e) { showMessage("Tidak bisa menghubungi server: " + e.message); setServer("off"); }
   }
 
-  function setServer(mode, text) {
-    const pill = $("serverPill");
-    const cls = "pill" + (mode === "on" ? " on" : mode === "off" ? " off" : "");
-    const label = text || (mode === "on" ? "Server Online" : mode === "off" ? "Server Offline" : "Memuat model...");
-    pill.className = cls; $("serverText").textContent = label;
-    $("lpPill").className = cls; $("lpText").textContent = label;   // status yang sama di landing
+  /** Status server di header (dan landing). extra = bagian yang disembunyikan di HP, mis. " · Whisper small". */
+  function setServer(mode, text, extra = "") {
+    const cls = "status" + (mode === "on" ? " on" : mode === "off" ? " off" : "");
+    const label = text || (mode === "on" ? "Server online" : mode === "off" ? "Server offline" : "Memuat model…");
+    for (const [pill, txt] of [["serverPill", "serverText"], ["lpPill", "lpText"]]) {   // status yang sama di landing
+      $(pill).className = cls;
+      $(pill).title = label + extra;
+      const ex = document.createElement("span");
+      ex.className = "st-extra"; ex.textContent = extra;
+      $(txt).replaceChildren(document.createTextNode(label), ex);
+    }
   }
 
   // Server di Azure bisa "tidur"; cold start butuh 1-2 menit. Selama itu jangan langsung "Offline".
@@ -67,11 +74,11 @@
   const WAKE_MS = 2 * 60 * 1000;
   function setUnreachable(err) {
     const waking = Date.now() - OPENED_AT < WAKE_MS;
-    if (waking) setServer("wait", "Menghubungkan... (server sedang bangun, bisa 1-2 menit)");
+    if (waking) setServer("wait", "Menghubungkan…", " (server sedang bangun, bisa 1–2 menit)");
     else setServer("off");
-    if (state === null)   // papan belum termuat: kotak pesan ikut status
-      $("message").textContent = waking ? "Menunggu server bangun... papan akan muncul sendiri."
-                                        : "Tidak bisa menghubungi server: " + err.message;
+    if (state === null)   // papan belum termuat: baris pesan ikut status
+      showMessage(waking ? "Menunggu server bangun… papan akan muncul sendiri."
+                         : "Tidak bisa menghubungi server: " + err.message);
   }
 
   let loadingState = false;
@@ -89,11 +96,11 @@
       if (h.model_error) { setServer("off", "Model gagal dimuat"); return; }
       partialOK = h.partial_ready === true;   // server lama tanpa field ini: tanpa transkripsi sementara
       if (h.model_ready) {
-        setServer("on", `Server Online · Whisper ${h.model}`);
+        setServer("on", "Server online", ` · Whisper ${h.model}`);
         if (state === null) loadState();   // server baru bangun: papan belum termuat
         if (h.partial_model && !h.partial_ready) setTimeout(checkHealth, 5000);   // model sementara masih dimuat
       }
-      else { setServer("wait", `Memuat Whisper ${h.model}...`); setTimeout(checkHealth, 3000); }
+      else { setServer("wait", `Memuat Whisper ${h.model}…`); setTimeout(checkHealth, 3000); }
     } catch (e) {
       setUnreachable(e);
       setTimeout(checkHealth, 5000);
@@ -102,20 +109,38 @@
 
   // ------------------------------------------------------------ papan ----
   const arrow = (pair) => `${pair[0]} → ${pair[1]}`;
-  // ikon Lucide: circle-check, circle-help, circle-x
   const lucide = (inner) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
-  const VERDICT_ICON = {
-    ok: lucide('<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>'),
-    ask: lucide('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'),
-    bad: lucide('<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>'),
-  };
 
-  function setParse(text, kind) {
-    $("parseMove").textContent = text;
-    const v = $("parseVerdict");
-    const label = { ok: "Valid", ask: "Konfirmasi?", bad: "Tidak valid" }[kind];
-    v.hidden = !label;
-    if (label) { v.innerHTML = VERDICT_ICON[kind] + label; v.className = "verdict " + kind; }
+  // Baris hasil di panel suara: notasi + label berwarna + teks sekunder.
+  // kind: null (belum ada hasil) | "ok" | "ask" | "bad" | "info" (mis. konfirmasi dibatalkan)
+  let parseText = "–", parseKind = null;
+  let notice = "";           // pesan di luar permainan (server tidak terjangkau); dihapus saat state baru datang
+  const VERDICT = { ok: "✓ Dijalankan", ask: "Konfirmasi?", bad: "Tidak dikenali", info: "Dibatalkan" };
+
+  function setParse(text, kind) { parseText = text; parseKind = kind; }
+  function showMessage(text) { notice = text; paintResult(); }
+
+  /** Teks sekunder di kanan baris hasil. */
+  function resultMessage() {
+    const msg = (state && state.message) || "";
+    if (parseKind !== "ok") return msg;
+    if (/Skakmat|Remis/.test(msg)) return msg.slice(msg.indexOf(". ") + 2);   // tanpa uraian langkah
+    const who = WARNA[state.turn];
+    return (/Skak!/.test(msg) ? "Skak! " : "") + `${who}, silakan bicara`;
+  }
+
+  function paintResult() {
+    const line = $("vLine"), v = $("parseVerdict"), mv = $("parseMove");
+    if (!notice && !parseKind) { line.hidden = true; return; }
+    line.hidden = false;
+    const msg = notice || resultMessage();
+    mv.hidden = !!notice;
+    mv.textContent = parseText;
+    v.hidden = !!notice || !parseKind;
+    if (!v.hidden) { v.textContent = VERDICT[parseKind]; v.className = "verdict " + (parseKind === "info" ? "ask" : parseKind); }
+    $("message").textContent = msg;
+    // pesan panjang (pertanyaan konfirmasi, alasan ditolak) di baris sendiri, rata kiri
+    line.classList.toggle("long", !!notice || parseKind === "ask" || msg.length > 44);
   }
 
   function fenSquares(fen) {
@@ -181,10 +206,15 @@
     $("files").innerHTML = files.map((f) => `<span>${f}</span>`).join("");
     $("ranks").innerHTML = ranks.map((r) => `<span>${r}</span>`).join("");
 
-    $("turnText").textContent = "Giliran " + state.turn_text;
-    $("turnDot").className = "turn-dot" + (state.turn === "b" ? " b" : "");
-    if (!liveText) $("transcript").textContent = state.transcript ? `"${state.transcript}"` : "-";
-    $("message").textContent = state.message || "-";
+    $("turnText").textContent = `Giliran ${state.turn_text} · langkah ${Math.floor(state.history.length / 2) + 1}`;
+    if (!liveText) {
+      const t = state.transcript;
+      if (!t) setTranscript("", "empty");
+      else if (t === "(mouse)") setTranscript("Langkah lewat papan", "partial");
+      else setTranscript(t, "final");
+    }
+    paintResult();
+    paintStatus();
     $("confirmRow").hidden = !state.pending;
 
     const hist = $("history");
@@ -198,9 +228,7 @@
 
     const cap = capturedPieces(pieces);
     $("captured").innerHTML = cap.length
-      ? cap.map((x) => `<span class="pc-${x.color}">${x.g}︎</span>`).join("") : "-";
-    const n = state.history.length;
-    $("lastChip").textContent = state.last_move ? `${Math.ceil(n / 2)}. ${arrow(state.last_move)}` : "-";
+      ? cap.map((x) => `<span class="pc-${x.color}">${x.g}︎</span>`).join("") : "–";
     updateLock();
   }
 
@@ -235,25 +263,72 @@
   let partialText = "";      // teks sementara terakhir untuk ujaran yang sedang berjalan
   const lat = { partial: null, final: null, audio: null };   // detik
 
-  const MIC_UI = {
-    off:   { badge: "Mati",    cls: "",          status: "Mikrofon mati",
-             hint: 'Tekan "Mulai Bicara", lalu ucapkan mis. "Pion E2 ke E4"' },
-    ready: { badge: "Ready",   cls: "listening", status: "Siap mendengarkan...",
-             hint: "Ucapkan langkah catur dalam Bahasa Indonesia" },
-    rec:   { badge: "Merekam", cls: "recording", status: "Merekam...", hint: "Selesaikan kalimat, lalu diam sebentar" },
-    busy:  { badge: "Proses",  cls: "listening", status: "Memproses suara...", hint: "Whisper sedang mentranskripsi" },
-    paused: { badge: "Jeda",   cls: "paused",    status: "Mikrofon dijeda", hint: "" },
-  };
+  // mode mikrofon: off | ready (mendengarkan, belum bicara) | rec (sedang bicara) | busy | paused
+  let micMode = "off";
+  const PARTIAL_CAPTION = "Teks abu-abu masih sementara · diperbarui tiap ±1 dtk";
 
+  /** Ganti mode mikrofon. hint (opsional) = keterangan kecil di bawah transkripsi, mis. pesan error. */
   function micState(mode, hint) {
     if (paused && mic && mode !== "off") { mode = "paused"; hint = null; }   // jeda menang atas status lain
-    const u = MIC_UI[mode];
-    const b = $("micBadge");
-    b.textContent = u.badge;
-    b.className = "badge" + ({ ready: " ready", rec: " rec", busy: " busy", paused: " paused" }[mode] || "");
-    $("voiceCard").className = "card voice " + u.cls;
-    $("micStatus").textContent = u.status;
-    $("micHint").textContent = hint || u.hint;
+    micMode = mode;
+    setCaption(hint || "");
+    paintStatus();
+  }
+
+  /** Baris status (titik + teks) dan gelombang, dari micMode + giliran + hasil permainan. */
+  function paintStatus() {
+    const who = state ? WARNA[state.turn] : "Putih";
+    let ui = "off", text = "Mikrofon mati";
+    if (result) text = "Permainan selesai";
+    else if (paused && (mic || state)) { ui = "done"; text = `Selesai · Giliran ${who}`; }
+    else if (micMode === "busy") { ui = "busy"; text = "Memproses…"; }
+    else if (micMode === "ready" || micMode === "rec") { ui = "listen"; text = `Mendengarkan · Giliran ${who}`; }
+    $("voiceCard").dataset.mode = ui;
+    $("micStatus").textContent = text;
+    kickWave();
+  }
+
+  // ---- transkripsi besar ----
+  /** kind: "empty" (petunjuk) | "partial" (abu-abu, sementara) | "final"; caret = kursor berkedip di akhir. */
+  function setTranscript(text, kind, caret = false) {
+    const el = $("transcript");
+    el.className = "transcript" + (kind === "empty" ? " empty" : kind === "partial" ? " partial" : "");
+    el.textContent = kind === "empty" ? "Ucapkan langkah, mis. Pion E2 ke E4" : text;
+    if (caret) { const c = document.createElement("span"); c.className = "caret"; el.appendChild(c); }
+  }
+  function setCaption(text) { $("micHint").textContent = text; $("micHint").hidden = !text; }
+
+  // ---- gelombang suara: level RMS sungguhan dari audio mikrofon (blok yang sudah di-resample) ----
+  const WAVE_BARS = [...$("wave").children];
+  const WAVE_PROFILE = [0.35, 0.55, 0.75, 0.9, 1, 0.9, 0.75, 0.55, 0.35];
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let levelTarget = 0, level = 0, waveRaf = 0;
+
+  function waveActive() {
+    return !!mic && !paused && !result && (micMode === "ready" || micMode === "rec") && !reduceMotion.matches;
+  }
+  function kickWave() { if (!waveRaf) waveRaf = requestAnimationFrame(waveFrame); }
+  function waveFrame(t) {
+    if (!waveActive()) {                         // mati / jeda / memproses: titik-titik diam
+      WAVE_BARS.forEach((b) => { b.style.height = ""; });
+      level = 0; waveRaf = 0;
+      return;
+    }
+    level += (levelTarget - level) * (levelTarget > level ? 0.35 : 0.12);   // naik cepat, turun pelan
+    WAVE_BARS.forEach((b, i) => {
+      const wobble = 0.75 + 0.25 * Math.sin(t / 130 + i * 1.7);             // variasi kecil antar batang
+      b.style.height = (3 + 29 * Math.min(1, level * WAVE_PROFILE[i] * wobble)).toFixed(1) + "px";
+    });
+    waveRaf = requestAnimationFrame(waveFrame);
+  }
+  /** dB blok audio -> 0..1, relatif terhadap lantai derau yang diukur Endpointer. */
+  function levelFrom(samples, noiseDb) {
+    if (!samples.length) return;
+    let s = 0;
+    for (let i = 0; i < samples.length; i++) s += samples[i] * samples[i];
+    const db = 10 * Math.log10(s / samples.length + 1e-10);
+    const floor = noiseDb == null ? -65 : noiseDb;
+    levelTarget = Math.max(0, Math.min(1, (db - floor - 4) / 26));
   }
 
   async function startMic() {
@@ -277,14 +352,16 @@
     // ep & pending disimpan di objek mic supaya bisa diganti baru saat jeda dilepas
     const m = { stream, ctx, proc, src, ep: new VCAudio.Endpointer(), pending: new Float32Array(0) };
     proc.onaudioprocess = (e) => {
-      if (paused) { m.pending = new Float32Array(0); return; }   // jeda: stream tetap terbuka, audio dibuang
-      m.pending = VCAudio.concat([m.pending, rs.process(new Float32Array(e.inputBuffer.getChannelData(0)))]);
+      if (paused) { m.pending = new Float32Array(0); levelTarget = 0; return; }   // jeda: stream tetap terbuka, audio dibuang
+      const chunk = rs.process(new Float32Array(e.inputBuffer.getChannelData(0)));
+      levelFrom(chunk, m.ep.noiseDb);
+      m.pending = VCAudio.concat([m.pending, chunk]);
       while (m.pending.length >= VCAudio.BLOCK) {
         const r = m.ep.feed(m.pending.subarray(0, VCAudio.BLOCK));
         m.pending = m.pending.slice(VCAudio.BLOCK);
         if (r === "start") {
           partialEpoch++; partialText = ""; lastPartialAt = performance.now();
-          micState("rec"); showLive("(mendengarkan...)");
+          micState("rec"); showLive();
         }
         else if (r && r.audio) {
           partialEpoch++;                      // ujaran selesai: balasan sementara yang masih di jalan diabaikan
@@ -303,6 +380,7 @@
     src.connect(proc);
     proc.connect(ctx.destination);       // perlu agar onaudioprocess berjalan (keluarannya hening)
     mic = m;
+    levelTarget = 0;
     $("micBtnText").textContent = "Berhenti";
     $("micBtn").classList.add("on");
     micState("ready");
@@ -316,24 +394,21 @@
     mic.stream.getTracks().forEach((t) => t.stop());
     mic.ctx.close();
     mic = null;
-    $("micBtnText").textContent = "Mulai Bicara";
+    $("micBtnText").textContent = "Mulai bicara";
     $("micBtn").classList.remove("on");
     micState("off");
     if (liveText) endLive();
   }
 
-  function showLive(t) { liveText = true; $("transcript").textContent = t; $("transcript").classList.add("live"); }
-  function endLive() { liveText = false; $("transcript").classList.remove("live"); if (state) render(); }
+  /** Mulai ujaran: transkripsi dikosongkan, kursor berkedip menunggu teks sementara. */
+  function showLive() { liveText = true; setTranscript("", "partial", true); }
+  function endLive() { liveText = false; if (state) render(); else setTranscript("", "empty"); }
 
-  /** Teks sementara + label kecil; diganti teks final saat hasil /api/voice datang. */
-  function showPartial(text, tag) {
+  /** Teks sementara (abu-abu, besar); diganti teks final saat hasil /api/voice datang. */
+  function showPartial(text, processing) {
     liveText = true;
-    const el = $("transcript");
-    const t = document.createElement("span");
-    t.className = "partial-tag";
-    t.textContent = tag;
-    el.replaceChildren(t, document.createTextNode(`"${text}"`));
-    el.classList.add("live");
+    setTranscript(text, "partial", !processing && micMode === "rec");
+    setCaption(processing ? "Teks abu-abu masih sementara · menunggu hasil final" : PARTIAL_CAPTION);
   }
 
   const fmtS = (s) => (s == null ? "–" : s.toFixed(1).replace(".", ",") + " dtk");
@@ -363,7 +438,7 @@
         // Balasan untuk ujaran yang sudah selesai/dibatalkan, atau saat jeda/selesai: abaikan.
         if (epoch !== partialEpoch || paused || result || !mic || !out.text) return;
         partialText = out.text;
-        showPartial(out.text, "sementara");
+        showPartial(out.text, false);
       })
       .catch(() => { /* transkripsi sementara opsional: diam saja kalau gagal */ })
       .finally(() => { partialBusy = false; });
@@ -373,15 +448,16 @@
     if (paused || result) return;
     const epoch = pauseEpoch;
     micState("busy");
-    if (partialText) showPartial(partialText, "sementara · memproses");   // teks sementara tetap terlihat
-    else showLive("(memproses suara...)");
+    liveText = true;
+    if (partialText) showPartial(partialText, true);   // teks sementara tetap terlihat
+    else setTranscript("…", "partial");
     partialText = "";
     const wav = VCAudio.encodeWav(audio);
     queue = queue.then(async () => {
       // Rekaman yang masih antre saat jeda dipasang (mis. ucapan susulan pemain yang baru jalan)
       // atau saat permainan sudah selesai dibuang, tidak dikirim ke server.
       if (paused || result || epoch !== pauseEpoch) {
-        liveText = false; $("transcript").classList.remove("live");
+        liveText = false;
         if (state) render();
         micState(mic ? "ready" : "off");
         return;
@@ -397,20 +473,21 @@
           lat.audio = out.audio_s;
           showLatency();
         }
-        liveText = false; $("transcript").classList.remove("live");
-        if (!res.ok) { micState(mic ? "ready" : "off", out.error || `Server ${res.status}`); return; }
+        liveText = false;
+        if (!res.ok) { if (state) render(); micState(mic ? "ready" : "off", out.error || `Server ${res.status}`); return; }
         if (out.ignored || !out.heard) {
           state = out; render();                       // papan tidak berubah
-          $("transcript").textContent = out.heard ? `"${out.heard}"` : "-";
+          if (out.heard) setTranscript(out.heard, "partial"); else setTranscript("", "empty");
           micState(mic ? "ready" : "off", out.ignored ? "Suara barusan bukan perintah, diabaikan."
                                                       : "Tidak terdengar jelas, ulangi.");
           return;
         }
         out.transcript = out.heard;                     // tampilkan persis yang didengar Whisper
         apply(out, "action");
-        micState(mic ? "ready" : "off", `Whisper ${out.whisper_s} dtk untuk audio ${out.audio_s} dtk`);
+        micState(mic ? "ready" : "off");               // waktu Whisper sudah ada di baris latency
       } catch (e) {
-        liveText = false; $("transcript").classList.remove("live");
+        liveText = false;
+        if (state) render();
         micState(mic ? "ready" : "off", "Gagal mengirim suara: " + e.message);
         setServer("off");
       }
@@ -429,11 +506,10 @@
 
   function updatePauseUI() {
     $("handoff").hidden = !paused;
-    $("micHint").hidden = paused;
     if (paused && state) {
       const who = state.turn === "b" ? "Hitam" : "Putih";
       $("handoffTurn").textContent = "Giliran " + who;
-      $("readyBtn").textContent = who + " Siap";
+      $("readyBtn").textContent = who + " siap";
     }
   }
 
@@ -442,7 +518,7 @@
     paused = true;
     pauseEpoch++;
     partialEpoch++;          // jeda giliran: tidak ada teks sementara sampai pemain berikutnya siap
-    liveText = false; $("transcript").classList.remove("live");
+    liveText = false;
     updatePauseUI();
     micState(mic ? "ready" : "off");
   }
@@ -528,7 +604,6 @@
     }
     $("typeInput").disabled = over;
     $("micBtn").disabled = over;
-    $("orbBtn").disabled = over;
     $("resignBtn").disabled = over || !state || !state.history.length;
   }
 
@@ -614,7 +689,6 @@
   // ------------------------------------------------------------ tombol ----
   const toggleMic = () => (mic ? stopMic() : startMic());
   $("micBtn").addEventListener("click", toggleMic);
-  $("orbBtn").addEventListener("click", toggleMic);
   $("yesBtn").addEventListener("click", () => act("/api/confirm", { yes: true }));
   $("noBtn").addEventListener("click", () => act("/api/confirm", { yes: false }));
   $("newBtn").addEventListener("click", newGame);
